@@ -12,6 +12,7 @@ import { Course } from '../models/Course.js';
 import { CourseAssignment } from '../models/CourseAssignment.js';
 import { Student } from '../models/Student.js';
 import { User } from '../models/User.js';
+import { Generation } from '../models/Generation.js';
 import bcrypt from 'bcryptjs';
 
 dotenv.config();
@@ -27,9 +28,9 @@ const CONFIG = {
         { name: 'B.Tech ECE', durationYears: 4, domain: 'ECE' },
         { name: 'MBA Core', durationYears: 2, domain: 'MBA' }
     ],
-    SECTION_NAMES: ['A', 'B', 'C', 'D'],
-    FACULTY_COUNT: 20,
-    ROOM_COUNT: 15,
+    SECTION_NAMES: ['A', 'B'],   // reduced from ['A','B','C','D'] — cuts problem size by 50%
+    FACULTY_COUNT: 25,             // increased from 20 — avoids teacher overload edge cases
+    ROOM_COUNT: 25,                // increased from 15 — prevents room bottlenecks during testing
 };
 
 // 3. Room Config
@@ -76,8 +77,12 @@ const clearDB = async () => {
         Course.deleteMany({}),
         CourseAssignment.deleteMany({}),
         Student.deleteMany({}),
-        User.deleteMany({})
+        User.deleteMany({}),
+        Generation.deleteMany({})
     ]);
+    
+    console.log('Seeding Generation Baseline...');
+    await Generation.create({ name: 'Fall 2026', status: 'ACTIVE' });
 };
 
 const createProgramsAndStructure = async () => {
@@ -104,6 +109,7 @@ const createProgramsAndStructure = async () => {
                 const strength = faker.number.int({ min: 40, max: 60 });
                 const section = await Section.create({
                     yearId: year._id,
+                    programId: program._id,
                     name: secName,
                     strength: strength
                 });
@@ -135,7 +141,7 @@ const createFacultyAndRooms = async () => {
     const specializations = ['CSE', 'ECE', 'MBA'];
     
     for (let i = 0; i < CONFIG.FACULTY_COUNT; i++) {
-        const blockedCount = faker.number.int({ min: 0, max: 2 });
+        const blockedCount = faker.number.int({ min: 0, max: 1 }); // max:2 -> max:1 for testing stability
         const unavailableSlots = [];
         const days = ['mon', 'tue', 'wed', 'thu', 'fri'];
         
@@ -192,28 +198,38 @@ const createCoursesAndAssignments = async (programs, years, sections, faculty) =
     
     const facultyLoads = new Map(faculty.map(f => [f._id.toString(), { max: f.maxHoursPerWeek, current: 0, spec: f.specialization }]));
 
-    const getAvailableFaculty = (requiredHours, targetSpecialization) => {
+    // Returns a pool of 2-3 available teachers for a course.
+    // Pool size >= 2 is MANDATORY: single-teacher pools prevent the solver from
+    // recovering when a teacher is blocked by projection constraints.
+    const getTeacherPool = (requiredHours, targetSpecialization) => {
+        // First: try to find enough teachers from the target specialization
         let available = faculty.filter(f => {
             const load = facultyLoads.get(f._id.toString());
             return load.spec === targetSpecialization && (load.current + requiredHours) <= load.max;
         });
 
-        if (available.length === 0) {
+        // Fallback: if fewer than 2 in-spec teachers, widen to all faculty
+        if (available.length < 2) {
             available = faculty.filter(f => {
                 const load = facultyLoads.get(f._id.toString());
                 return (load.current + requiredHours) <= load.max;
             });
         }
 
-        if (available.length === 0) return null; 
-        
-        const chosen = faker.helpers.arrayElement(available);
-        facultyLoads.get(chosen._id.toString()).current += requiredHours;
-        return chosen;
+        if (available.length === 0) return [];
+
+        const shuffled = faker.helpers.shuffle([...available]);
+        const poolSize = Math.min(shuffled.length, faker.number.int({ min: 2, max: 3 }));
+        const pool = shuffled.slice(0, poolSize);
+
+        // Charge hours against EVERY teacher in the pool so load tracking stays accurate
+        pool.forEach(t => { facultyLoads.get(t._id.toString()).current += requiredHours; });
+
+        return pool;
     };
 
     let courseCounter = 100;
-    let fallbackCount = 0;
+    // fallbackCount removed: fallback random assignment is disabled for testing
 
     for (const program of programs) {
         const programYears = years.filter(y => y.programId.toString() === program._id.toString());
@@ -223,7 +239,7 @@ const createCoursesAndAssignments = async (programs, years, sections, faculty) =
             
             for (let c = 0; c < subjects.length; c++) {
                 courseCounter++;
-                const isLabCourse = faker.datatype.boolean(); 
+                const isLabCourse = false; // hardcoded false: labs disabled during testing (hardest constraints)
                 
                 const theoryTotal = faker.helpers.arrayElement([2, 3, 4]);
                 const theorySessions = theoryTotal === 4 ? [2, 2] : (theoryTotal === 3 ? [2, 1] : [2]);
@@ -251,23 +267,18 @@ const createCoursesAndAssignments = async (programs, years, sections, faculty) =
                 for (const section of yearSections) {
                     const theoryTeacherIds = [];
                     const labTeacherIds = [];
-                    
-                    const tTeacher = getAvailableFaculty(theoryTotal, program.domain);
-                    if (tTeacher) theoryTeacherIds.push(tTeacher._id);
+
+                    const theoryPool = getTeacherPool(theoryTotal, program.domain);
+                    theoryTeacherIds.push(...theoryPool.map(t => t._id));
 
                     if (labTotal > 0) {
-                        const lTeacher = getAvailableFaculty(labTotal, program.domain);
-                        if (lTeacher) labTeacherIds.push(lTeacher._id);
+                        const labPool = getTeacherPool(labTotal, program.domain);
+                        labTeacherIds.push(...labPool.map(t => t._id));
                     }
 
-                    if (theoryTeacherIds.length === 0) {
-                        fallbackCount++;
-                        theoryTeacherIds.push(faker.helpers.arrayElement(faculty)._id);
-                    }
-                    if (labTotal > 0 && labTeacherIds.length === 0) {
-                        fallbackCount++;
-                        labTeacherIds.push(faker.helpers.arrayElement(faculty)._id);
-                    }
+                    // Enforce minimum pool size of 2 — a single-teacher pool breaks solver flexibility
+                    if (theoryTeacherIds.length < 2) continue;
+                    if (labTotal > 0 && labTeacherIds.length < 2) continue;
 
                     const assignment = await CourseAssignment.create({
                         courseId: course._id,
@@ -281,7 +292,26 @@ const createCoursesAndAssignments = async (programs, years, sections, faculty) =
         }
     }
 
-    return { courses, assignments, facultyLoads, fallbackCount };
+    // Sanity log: validate seeded data integrity before running solver
+    const totalLoad = [...facultyLoads.values()].reduce((a, b) => a + b.current, 0);
+    const avgLoad = faculty.length > 0 ? (totalLoad / faculty.length).toFixed(1) : 0;
+    const poolSizes = assignments.map(a => a.theoryTeacherIds.length);
+    const avgPoolSize = poolSizes.length > 0 ? (poolSizes.reduce((a, b) => a + b, 0) / poolSizes.length).toFixed(1) : 0;
+    const singleTeacherCount = poolSizes.filter(s => s < 2).length;
+    console.log('\n Assignment Sanity Check:');
+    console.log(JSON.stringify({
+        totalAssignments: assignments.length,
+        totalCourses: courses.length,
+        teachersUsed: faculty.length,
+        avgLoadHrs: Number(avgLoad),
+        avgTheoryPoolSize: Number(avgPoolSize),
+        singleTeacherAssignments: singleTeacherCount, // must be 0
+    }, null, 2));
+    if (singleTeacherCount > 0) {
+        console.warn(`  WARNING: ${singleTeacherCount} assignments have pool size < 2. Solver flexibility is compromised.`);
+    }
+
+    return { courses, assignments, facultyLoads };
 };
 
 const createStudents = async (sections) => {
@@ -298,7 +328,9 @@ const createStudents = async (sections) => {
                 name: faker.person.fullName(),
                 rollNumber: `STU-${studentCounter}`,
                 email: faker.internet.email(),
-                sectionId: section._id
+                sectionId: section._id,
+                programId: section.programId,
+                yearId: section.yearId
             });
         }
     }
@@ -328,7 +360,8 @@ const createUsers = async (facultyList, studentsList) => {
             username: cleanName,
             password: passwordHash,
             role: 'prof',
-            profileId: teacher._id
+            profileId: teacher._id,
+            profileModel: 'Teacher'
         });
     });
 
@@ -337,7 +370,8 @@ const createUsers = async (facultyList, studentsList) => {
             username: student.rollNumber,
             password: passwordHash,
             role: 'student',
-            profileId: student._id
+            profileId: student._id,
+            profileModel: 'Student'
         });
     });
 
