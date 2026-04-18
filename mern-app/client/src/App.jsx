@@ -19,7 +19,10 @@ import { ArchivesTab }       from './components/dashboard/ArchivesTab';
 
 // ─── Authenticated Admin Layout ──────────────────────────────
 const AdminLayout = ({ children }) => {
+    const { user } = useAuth();
     const location = useLocation();
+
+    const isFullWidth = user?.role === 'prof' || user?.role === 'student';
 
     // Mapping titles to paths for the TopHeader
     const titles = {
@@ -37,10 +40,10 @@ const AdminLayout = ({ children }) => {
 
     return (
         <div className="app-layout">
-            <Sidebar />
-            <div className="app-main">
+            {!isFullWidth && <Sidebar />}
+            <div className="app-main" style={isFullWidth ? { marginLeft: 0 } : {}}>
                 <TopHeader title={title} />
-                <div className="animate-in">
+                <div className="animate-in" style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
                     {children}
                 </div>
             </div>
@@ -50,7 +53,15 @@ const AdminLayout = ({ children }) => {
 
 // ─── Route Guard & Router ────────────────────────────────────
 const BaseRoutes = () => {
-    const { user } = useAuth();
+    const { user, loading } = useAuth();
+
+    if (loading) {
+        return (
+            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', backgroundColor: '#020617', color: '#e2e8f0' }}>
+                <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-indigo-500"></div>
+            </div>
+        );
+    }
 
     if (!user) {
         return (
