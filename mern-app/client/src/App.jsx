@@ -9,13 +9,13 @@ import Sidebar from './components/Sidebar';
 
 
 // Dashboard Tabs
-import { OverviewTab }       from './components/dashboard/OverviewTab';
 import { InfrastructureTab } from './components/dashboard/InfrastructureTab';
 import { CoursesTab }        from './components/dashboard/CoursesTab';
 import { UsersTab }           from './components/dashboard/UsersTab';
 import { AssignmentsTab }    from './components/dashboard/AssignmentsTab';
 import { SolverTab }         from './components/dashboard/SolverTab';
 import { ArchivesTab }       from './components/dashboard/ArchivesTab';
+import { TopHeader }         from './components/TopHeader';
 
 // ─── Authenticated Admin Layout ──────────────────────────────
 const AdminLayout = ({ children }) => {
@@ -26,7 +26,6 @@ const AdminLayout = ({ children }) => {
 
     // Mapping titles to paths for the TopHeader
     const titles = {
-        '/admin/overview':       'Administrative Intelligence',
         '/admin/infrastructure': 'Infrastructure Management',
         '/admin/courses':        'Curriculum Architecture',
         '/admin/users':          'Faculty & Student Directory',
@@ -42,6 +41,7 @@ const AdminLayout = ({ children }) => {
         <div className="app-layout">
             {!isFullWidth && <Sidebar />}
             <div className="app-main" style={isFullWidth ? { marginLeft: 0 } : {}}>
+                {isFullWidth && <TopHeader title={title} />}
                 <div className="animate-in" style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
                     {children}
                 </div>
@@ -77,9 +77,8 @@ const BaseRoutes = () => {
             <Routes>
                 {user.role === 'admin' && (
                     <Route path="/admin" element={<Dashboard />}>
-                        {/* Redirection from /admin to /admin/overview */}
-                        <Route index element={<Navigate to="/admin/overview" replace />} />
-                        <Route path="overview"       element={<OverviewTab />} />
+                        {/* Redirection from /admin to /admin/infrastructure */}
+                        <Route index element={<Navigate to="/admin/infrastructure" replace />} />
                         <Route path="infrastructure" element={<InfrastructureTab />} />
                         <Route path="courses"        element={<CoursesTab />} />
                         <Route path="users"          element={<UsersTab />} />
@@ -91,7 +90,7 @@ const BaseRoutes = () => {
                 <Route path="/timetable" element={<TimetableGrid />} />
                 
                 {/* Fallback routing */}
-                <Route path="/"    element={<Navigate to={user.role === 'admin' ? '/admin/overview' : '/timetable'} replace />} />
+                <Route path="/"    element={<Navigate to={user.role === 'admin' ? '/admin/infrastructure' : '/timetable'} replace />} />
                 <Route path="*"    element={<Navigate to="/" replace />} />
             </Routes>
         </AdminLayout>
